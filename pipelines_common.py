@@ -26,14 +26,52 @@ from typing import Any, Callable
 
 import httpx
 import pandas as pd
-import yaml
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
+# Precedence: shell environment > extra env file > .env (secrets) > base.env (settings).
+# load_dotenv never overrides what is already set, so the highest-priority file loads first.
 load_dotenv(ROOT / ".env")
 if os.environ.get("PIPELINES_ENV_FILE"):  # an extra env file, for example another checkout's
     load_dotenv(os.environ["PIPELINES_ENV_FILE"])
+load_dotenv(ROOT / "base.env")
 DATA = Path(os.environ.get("PIPELINE_DATA_DIR") or ROOT / "data")
+
+
+# ---- settings (base.env) -----------------------------------------------------------------------
+
+
+def setting(name: str, default: str = "") -> str:
+    v = os.environ.get(name)
+    return default if v is None or not v.strip() else v.strip()
+
+
+def setting_int(name: str, default: int) -> int:
+    return int(setting(name, str(default)))
+
+
+def setting_bool(name: str, default: bool = False) -> bool:
+    return setting(name, "true" if default else "false").lower() in ("1", "true", "yes", "on")
+
+
+def setting_list(name: str, default: str = "") -> list[str]:
+    return [p.strip() for p in setting(name, default).split(",") if p.strip()]
+
+
+def window_years() -> tuple[int, ...]:
+    """WINDOW_YEARS from base.env, for example (1, 3, 5)."""
+    return tuple(sorted({int(y) for y in setting_list("WINDOW_YEARS", "1,3,5")}))
+
+
+def as_of() -> date:
+    """AS_OF from base.env (YYYY-MM-DD), or today in UTC."""
+    v = setting("AS_OF")
+    return date.fromisoformat(v) if v else datetime.now(timezone.utc).date()
+
+
+def sources() -> set[str]:
+    """SOURCES from base.env: which of edgar, usaspending, samgov, dod run_all.py pulls."""
+    return set(setting_list("SOURCES", "edgar,usaspending,samgov,dod"))
 
 
 # ---- paths, files, companies -----------------------------------------------------------------
@@ -43,17 +81,52 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
-def load_companies(path: Path | None = None) -> list[dict[str, Any]]:
-    """companies.yaml entries, each with a `slug` (the ticker, or the name slug for a private company)."""
-    cfg = yaml.safe_load((path or ROOT / "companies.yaml").read_text(encoding="utf-8"))
-    out = []
-    for c in cfg["companies"]:
-        c = dict(c)
-        c["slug"] = (c.get("ticker") or slug(c["name"])).lower()
-        c["aliases"] = c.get("aliases") or []
-        c["private"] = bool(c.get("private"))
-        out.append(c)
+def parse_companies(text: str) -> list[dict[str, Any]]:
+    """COMPANIES lines 'Legal name | ticker or private | alias, alias' as dicts with a `slug` (the
+    lower-case ticker, or the name slug for a private company)."""
+    out: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        name = parts[0]
+        kind = parts[1] if len(parts) > 1 else ""
+        private = kind.lower() in ("", "private")
+        out.append(
+            {
+                "name": name,
+                "ticker": None if private else kind.upper(),
+                "private": private,
+                "aliases": [a.strip() for a in parts[2].split(",") if a.strip()] if len(parts) > 2 else [],
+                "slug": slug(name) if private else kind.lower(),
+            }
+        )
     return out
+
+
+def load_companies() -> list[dict[str, Any]]:
+    """Every company in base.env COMPANIES."""
+    companies = parse_companies(os.environ.get("COMPANIES", ""))
+    if not companies:
+        raise RuntimeError("COMPANIES is empty in base.env: add one with add_company.py")
+    return companies
+
+
+def only_slugs() -> list[str]:
+    return [s.lower() for s in setting_list("PIPELINE_ONLY")]
+
+
+def selected(companies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The companies PIPELINE_ONLY names (all when it is blank); an unknown slug is an error."""
+    only = only_slugs()
+    if not only:
+        return companies
+    known = {c["slug"] for c in companies}
+    missing = [s for s in only if s not in known]
+    if missing:
+        raise RuntimeError(f"PIPELINE_ONLY names unknown companies {missing}; known: {sorted(known)}")
+    return [c for c in companies if c["slug"] in only]
 
 
 def raw_path(source: str, company: str, name: str) -> Path:
@@ -72,10 +145,19 @@ def load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def save_table(df: pd.DataFrame, name: str) -> Path:
-    """data/silver/{name}.parquet; an empty frame still writes so the manifest can report 0 rows."""
+def save_table(
+    df: pd.DataFrame, name: str, replace: list[str] | None = None, key: str = "company"
+) -> Path:
+    """data/silver/{name}.parquet; an empty frame still writes so the manifest can report 0 rows.
+    With `replace` (company slugs), rows of other companies already in the table are kept and only
+    those companies are replaced, so a run limited by PIPELINE_ONLY does not wipe the others."""
     p = DATA / "silver" / f"{name}.parquet"
     p.parent.mkdir(parents=True, exist_ok=True)
+    if replace is not None and p.exists():
+        old = pd.read_parquet(p)
+        if key in old.columns and len(old):
+            old = old[~old[key].isin(replace)]
+            df = pd.concat([old, df], ignore_index=True) if len(df) else old
     df.to_parquet(p, index=False)
     return p
 
@@ -503,7 +585,7 @@ def sam_keys() -> list[str]:
 
 def sam_cap() -> int:
     """Requests per key per day: 10 for a key with no SAM.gov role, 1,000 with one."""
-    return int(os.environ.get("SAM_GOV_DAILY_CAP", "10"))
+    return setting_int("SAM_GOV_DAILY_CAP", 10)
 
 
 def _quota_file(i: int) -> Path:
@@ -737,3 +819,8 @@ def dod_listing_links(text: str) -> list[tuple[str, str]]:
 
 def utc_today() -> date:
     return datetime.now(timezone.utc).date()
+
+
+import awards  # noqa: E402  (after the settings are loaded)
+
+awards.WINDOWS = window_years()

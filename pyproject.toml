@@ -8,7 +8,6 @@ dependencies = [
     "pandas>=2.2",
     "pyarrow>=17",
     "python-dotenv>=1.0",
-    "pyyaml>=6.0",
     "jupyterlab>=4.2",
     "nbclient>=0.10",
     "nbformat>=5.10",

@@ -15,15 +15,42 @@ with it and has no model keys.
 | `04_dod_announcements` | war.gov / defense.gov daily contracts | none (Firecrawl key only as a fallback) | `dod_announcements` |
 | `05_manifest` | local | no | `data/manifest.json` (rows, size and age of every table) |
 
-Companies are listed in `companies.yaml` (Lockheed Martin, Boeing, SpaceX, Anduril, Northrop Grumman,
-L3Harris; Anduril is private, so it gets Form D filings and strict UEI matching). Edit that file to
-add one.
+## base.env controls everything
+
+`base.env` is the one file that drives every notebook, and it is committed (it holds no secrets;
+API keys live in the gitignored `.env`). Precedence: shell environment, then `.env`, then `base.env`.
+
+| Setting | What it does |
+|---|---|
+| `COMPANIES` | the companies, one per line: `Legal name \| ticker or private \| aliases` |
+| `SOURCES` | which of `edgar,usaspending,samgov,dod` run_all.py pulls |
+| `PIPELINE_ONLY` | limit a run to some company slugs (blank = all) |
+| `AS_OF` | as-of date, `YYYY-MM-DD` (blank = today, UTC) |
+| `WINDOW_YEARS` | rolling windows for obligations by agency, default `1,3,5` |
+| `USASPENDING_AWARD_PAGES`, `DOD_DAYS`, `FORM_D_YEARS` | how much to pull from those sources |
+| `SAM_GOV_DAILY_CAP`, `SAM_MAX_CALLS`, `SAM_PULL_ENTITIES`, `SAM_ENTITIES_PER_COMPANY` | SAM.gov quota and what to fetch |
+
+Current companies: Lockheed Martin, Boeing, SpaceX, Anduril (private), Northrop Grumman, L3Harris.
+
+## Add a company
+
+```bash
+uv run python add_company.py "General Dynamics"                 # unsure of the ticker: lists SEC matches, adds nothing
+uv run python add_company.py "General Dynamics Corp" --ticker GD --dry-run   # checks only
+uv run python add_company.py "General Dynamics Corp" --ticker GD --alias "General Dynamics" --run
+uv run python add_company.py "Shield AI, Inc." --private --alias "Shield AI" --run   # no SEC filings
+```
+
+It checks that the ticker exists at the SEC, that USAspending knows the company under that name (and
+prints the recipient UEIs it will use), then adds the line to `base.env`. `--run` pulls every source
+for just that company; the other companies' rows in the tables are kept. You can also add a line to
+`COMPANIES` by hand and run notebook 00 again.
 
 ## Setup
 
 ```bash
 uv sync
-cp .env.example .env     # then fill in EDGAR_USER_AGENT and SAM_GOV_API_KEY
+cp .env.example .env     # secrets only: EDGAR_USER_AGENT, SAM_GOV_API_KEY (more keys as _2, _3)
 uv run jupyter lab       # open notebooks/ and run 00 first, then the others
 ```
 
@@ -31,12 +58,10 @@ Or headless, in order (executed copies with outputs land in `data/executed/`, th
 notebooks stay clean):
 
 ```bash
-uv run python run_all.py          # all notebooks
-uv run python run_all.py 00 02    # just those
-PIPELINE_ONLY=lmt uv run python run_all.py 03     # one company in the SAM.gov notebook
+uv run python run_all.py                       # the sources named in SOURCES, for all companies
+uv run python run_all.py 00 02                 # just those notebooks
+PIPELINE_ONLY=lmt uv run python run_all.py     # just one company (or set it in base.env)
 ```
-
-`PIPELINE_AS_OF=YYYY-MM-DD` pins the as-of date (default today, UTC).
 
 ## What lands where (all gitignored)
 
