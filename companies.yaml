@@ -1,0 +1,21 @@
+# The companies the notebooks pull data for (the primer agent's eval set).
+#   name      legal name: how SEC, USAspending and SAM.gov know it
+#   ticker    SEC ticker, or null for a company with no SEC registrant
+#   aliases   everyday names, added to the USAspending recipient search
+#   private   true: strict UEI matching and Form D filings instead of 10-K data
+companies:
+  - name: Lockheed Martin
+    ticker: LMT
+  - name: Boeing
+    ticker: BA
+  - name: Space Exploration Technologies Corp
+    ticker: SPCX
+    aliases: [SpaceX]
+  - name: Anduril Industries, Inc.
+    ticker: null
+    aliases: [Anduril]
+    private: true
+  - name: Northrop Grumman
+    ticker: NOC
+  - name: L3Harris Technologies
+    ticker: LHX
