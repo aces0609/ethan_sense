@@ -46,6 +46,11 @@ prints the recipient UEIs it will use), then adds the line to `base.env`. `--run
 for just that company; the other companies' rows in the tables are kept. You can also add a line to
 `COMPANIES` by hand and run notebook 00 again.
 
+## Standalone CSV notebooks
+
+For self-contained SEC EDGAR and USAspending notebooks that write CSV files, see the
+[`csv-notebooks`](https://github.com/aces0609/ethan_sense/tree/csv-notebooks) branch.
+
 ## Setup
 
 ```bash
@@ -91,9 +96,12 @@ before is spent. SAM.gov withholds DoD actions less than 90 days old.
 - USAspending's totals for Boeing, Northrop Grumman, L3Harris, SpaceX and Anduril are within a few percent of the agent's earlier
   runs. USAspending leaves out other-transaction agreements, so its figures run lower than SAM.gov's
   (Anduril: $2.83bn against $4.66bn).
-- **Not explained:** for Lockheed Martin USAspending gives about $459bn over five years against
-  SAM.gov's $254bn. The notebooks report both; treat the SAM.gov figure as the better-checked one
-  (it matches the agent's own run) until the gap is understood.
+- **Fixed 2026-12-03:** `usaspending_obligations` used to count some Lockheed Martin awards twice
+  ($467bn over five years against a correct $291bn). A parent UEI also matches its subsidiaries'
+  awards, so related UEIs now always go in the same request (`request_groups`). Notebook 02 and the
+  `csv-notebooks` USAspending notebook agree for all six companies. Of Lockheed's $291bn, $38bn is
+  recipients outside the UEI list (Sikorsky $19bn), the likely reason it is above SAM.gov's $254bn
+  (pulled by UEI, on an earlier date).
 - EDGAR annual series are read from XBRL company facts (10-K, about a year long); a company with no 10-K
   yet (SpaceX) has none. For a 52/53-week filer a period end can fall a few days off the calendar year end.
 - Form D full-text search finds filings that name Anduril; `issuer_match` marks the ones filed by the

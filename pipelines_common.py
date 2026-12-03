@@ -440,7 +440,8 @@ def fulltext_hits(
 USA_CACHE = DiskCache("usaspending", ttl_days=1)
 USA_API = "https://api.usaspending.gov/api/v2"
 CONTRACT_TYPES = ["A", "B", "C", "D"]  # BPA call, purchase order, delivery order, definitive contract
-MAX_TERMS = 8  # recipient identifiers per request (more times out)
+MAX_TERMS = 8  # recipient identifiers per award search (long lists tend to fail)
+MAX_OR = 20  # most identifiers one totals request accepts (24 gets a 503)
 AWARD_FIELDS = [
     "Award ID",
     "Recipient Name",
@@ -498,22 +499,75 @@ def spending_by_award(
     return sorted(merged.values(), key=lambda r: -(r.get("Award Amount") or 0))
 
 
-def obligations_by_agency(terms: list[str], start: date, end: date) -> list[dict[str, Any]]:
-    """Net obligations by awarding sub-agency for transactions dated in [start, end]; per-batch totals
-    are summed by agency name. The endpoint answers a limit over 100 with a 422."""
-    totals: dict[str, float] = {}
-    for i in range(0, len(terms), MAX_TERMS):
+def usa_category(name: str, terms: list[str], start: date, end: date) -> list[dict[str, Any]]:
+    """Every page of USAspending's totals by `name` (awarding_subagency, recipient) for one request.
+    The endpoint answers a limit over 100 with a 422."""
+    rows: list[dict[str, Any]] = []
+    page = 1
+    while True:
         body = {
             "filters": {
-                "recipient_search_text": terms[i : i + MAX_TERMS],
+                "recipient_search_text": terms,
                 "time_period": [{"start_date": start.isoformat(), "end_date": end.isoformat()}],
                 "award_type_codes": CONTRACT_TYPES,
             },
             "limit": 100,
-            "page": 1,
+            "page": page,
         }
-        resp = usa_post("/search/spending_by_category/awarding_subagency/", body)
-        for r in resp.get("results") or []:
+        resp = usa_post(f"/search/spending_by_category/{name}/", body)
+        rows += resp.get("results") or []
+        if not (resp.get("page_metadata") or {}).get("hasNext"):
+            return rows
+        page += 1
+
+
+def request_groups(ueis: list[str], start: date, end: date) -> list[list[str]]:
+    """UEIs split into requests of at most MAX_OR so that no transaction can match two of them.
+
+    A UEI matches its own awards and those of subsidiaries that report it as parent, so a parent
+    and its subsidiaries have to go in the same request before the results can be added up;
+    otherwise the same dollars count twice.
+    """
+    if len(ueis) <= MAX_OR:
+        return [list(ueis)]
+    reach: dict[str, dict[str, float]] = {}  # searched UEI -> {recipient UEI: amount}
+    for u in ueis:
+        reach[u] = {}
+        for r in usa_category("recipient", [u], start, end):
+            reach[u][str(r.get("uei"))] = reach[u].get(str(r.get("uei")), 0.0) + float(r.get("amount") or 0)
+    keep = list(ueis)
+    for u in ueis:  # drop a UEI when another one already brings in all of its money
+        if set(reach[u]) <= {u} and any(
+            p != u and u in reach[p] and abs(reach[p][u] - reach[u].get(u, 0.0)) < 1 for p in keep
+        ):
+            keep.remove(u)
+    families = [{u} for u in keep]
+    for parent in keep:
+        for child in reach[parent]:
+            if child != parent and child in keep:
+                a = next(f for f in families if parent in f)
+                b = next(f for f in families if child in f)
+                if a is not b:
+                    a |= b
+                    families.remove(b)
+    groups: list[list[str]] = [[]]
+    for f in sorted(families, key=len, reverse=True):
+        if len(f) > MAX_OR:
+            raise RuntimeError(f"{len(f)} related UEIs do not fit in one USAspending request")
+        home = next((g for g in groups if len(g) + len(f) <= MAX_OR), None)
+        if home is None:
+            groups.append([])
+            home = groups[-1]
+        home.extend(sorted(f))
+    return groups
+
+
+def obligations_by_agency(ueis: list[str], start: date, end: date) -> list[dict[str, Any]]:
+    """Net obligations by awarding sub-agency for transactions dated in [start, end], summed over
+    the requests from `request_groups`."""
+    totals: dict[str, float] = {}
+    for group in request_groups(ueis, start, end):
+        for r in usa_category("awarding_subagency", group, start, end):
             totals[str(r.get("name"))] = totals.get(str(r.get("name")), 0.0) + float(r.get("amount") or 0)
     return [{"agency": k, "amount": v} for k, v in sorted(totals.items(), key=lambda kv: -kv[1])]
 
