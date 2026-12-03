@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+csv_output/
+.ipynb_checkpoints/
+__pycache__/
+.venv/
